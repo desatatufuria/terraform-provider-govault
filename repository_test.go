@@ -42,7 +42,7 @@ func TestProtocol6ProviderSchema(t *testing.T) {
 			}
 		}
 	}
-	if len(response.EphemeralResourceSchemas) != 1 || response.EphemeralResourceSchemas["govault_secret"] == nil {
+	if len(response.EphemeralResourceSchemas) != 2 || response.EphemeralResourceSchemas["govault_secret"] == nil || response.EphemeralResourceSchemas["govault_value"] == nil {
 		t.Fatalf("unexpected ephemeral schemas: %#v", response.EphemeralResourceSchemas)
 	}
 }

@@ -12,6 +12,10 @@ type secretReader interface {
 	ReadSecret(context.Context, string, int64) (govaultclient.Secret, error)
 }
 
+type valueReader interface {
+	ReadValue(context.Context, string) (govaultclient.Value, error)
+}
+
 type assertionSourceError struct{ error }
 
 type sessionFlight struct {
@@ -154,4 +158,11 @@ func (s *workloadSession) ListParameters(ctx context.Context, prefix string) ([]
 		return nil, err
 	}
 	return s.client.ListParameters(ctx, prefix)
+}
+
+func (s *workloadSession) ReadValue(ctx context.Context, name string) (govaultclient.Value, error) {
+	if err := s.authenticate(ctx); err != nil {
+		return govaultclient.Value{}, err
+	}
+	return s.client.ReadValue(ctx, name)
 }

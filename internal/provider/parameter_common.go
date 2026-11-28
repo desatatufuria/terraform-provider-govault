@@ -26,6 +26,7 @@ type parameterReader interface {
 type govaultAPI interface {
 	secretReader
 	parameterReader
+	valueReader
 }
 
 func configureParameterReader(providerData any, diagnostics *diag.Diagnostics) (parameterReader, bool) {
