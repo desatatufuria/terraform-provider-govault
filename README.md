@@ -1,6 +1,6 @@
 # Terraform Provider for GoVault
 
-This repository contains the standalone Terraform provider for GoVault. It supports AppRole, product-neutral workload authentication, explicit token bootstrap, verified TLS configuration, ephemeral secret reads, and read-only data sources for non-secret parameters.
+This repository contains the standalone Terraform provider for GoVault. It supports AppRole, product-neutral workload authentication, explicit token bootstrap, verified TLS configuration, ephemeral secret reads, an ephemeral read by name of a secret or a parameter, and read-only data sources for non-secret parameters.
 
 ## Requirements
 
@@ -157,6 +157,24 @@ ephemeral "govault_secret" "example" {
 ```
 
 `value` and `resolved_version` are computed, sensitive, ephemeral results. The resource has no namespace, role, or policy selector, and secrets are never exposed through a data source or a managed resource.
+
+## Ephemeral values (secret or parameter)
+
+```hcl
+ephemeral "govault_value" "example" {
+  name = "app/log-level"
+}
+```
+
+`govault_value` reads the current value of one name, whether GoVault holds it as
+a secret or as a parameter. A name has one kind in a project. It returns `kind`
+(`secret` or `parameter`), `value` and `version`; `value` and `version` are
+sensitive and all results are ephemeral, so nothing reaches the plan or the
+state. It is never a data source, because the answer may be a secret. There is
+no version argument: use `govault_secret` or `govault_parameter` for an exact
+version. A sensitive secret that GoVault withholds, a denied read and a missing
+name each fail with a distinct diagnostic. It needs a GoVault server that offers
+`GET /ns/{namespace}/values/item`.
 
 ## Parameters (data sources)
 
