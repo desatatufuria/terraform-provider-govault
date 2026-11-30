@@ -17,7 +17,7 @@ func valueTestClient(t *testing.T, status int, body string, requests *[]string) 
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(server.Close)
-	client, err := New(Config{Address: server.URL, Token: "gv.token"})
+	client, err := New(Config{Address: server.URL, Token: "gv.token", RetryTimeout: noRetries()})
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}

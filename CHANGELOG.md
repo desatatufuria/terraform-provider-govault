@@ -4,6 +4,13 @@
 
 ### Added
 
+- Retries during a GoVault failover: reads retry connection failures, timeouts
+  and HTTP 429, 502, 503 and 504 with exponential backoff and jitter, honouring
+  `Retry-After`; AppRole and workload logins retry only when the request never
+  reached GoVault or GoVault refused it before doing anything (429, or 503 from
+  a sealed vault, a standby instance or unavailable persistence). The new
+  provider attribute `retry_timeout_seconds` bounds the retrying of one
+  operation (default 60, at most 3600, `0` disables).
 - `govault_value` ephemeral resource: reads one name, whether GoVault holds it as
   a secret or as a parameter, and returns `kind`, `value` and `version` without
   storing them in the plan or the state. Requires a GoVault server that offers

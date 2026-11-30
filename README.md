@@ -45,11 +45,13 @@ from the provider schema and are read only from `GOVAULT_ROLE_ID` and
 non-secret locator `approle_namespace = "team-a"`.
 
 The AppRole is the durable machine identity. Each provider configuration
-performs exactly one login and keeps the returned short-lived token only in
-memory. The provider does **not** retry a failed or ambiguous AppRole login:
-a limited-use SecretID may already have been consumed. Start a new Terraform
-operation with a still-valid SecretID, or issue a replacement, instead of
-expecting an automatic replay.
+performs one login and keeps the returned short-lived token only in
+memory. The provider does **not** retry an ambiguous AppRole login: a
+limited-use SecretID may already have been consumed. It sends the login again
+only when the request provably never reached GoVault or GoVault refused it
+before doing anything (see [Retries during a failover](#retries-during-a-failover)).
+After any other failure, start a new Terraform operation with a still-valid
+SecretID, or issue a replacement, instead of expecting an automatic replay.
 
 ## Workload authentication
 
@@ -146,6 +148,29 @@ login responses. In AppRole mode, `approle_namespace` locates the role but the
 response remains authoritative for the session namespace.
 
 Authentication diagnostics contain stable error classes and HTTP status codes only. GoVault response bodies and token values are not copied into diagnostics.
+
+## Retries during a failover
+
+GoVault in active/standby mode is unreachable for a few seconds while a standby
+takes over (usually 7-15 s, about 30 s when the database fails over too). The
+provider retries through that window with exponential backoff (0.5 s doubling
+to 8 s, with jitter), honours `Retry-After`, and stops when the Terraform
+operation is cancelled. `retry_timeout_seconds` bounds the time one operation
+may spend retrying: 60 by default, at most 3600, and `0` disables retries.
+
+| Operation | Retried on |
+| --- | --- |
+| Reads: `/auth/whoami`, secrets, values, parameters and parameter lists (`GET`) | refused or reset connections, timeouts, HTTP 429, 502, 503 and 504 |
+| AppRole and workload login (`POST`, issues a session) | refused connection (nothing was sent), HTTP 429, and HTTP 503 from a sealed vault, a standby instance or unavailable persistence, which GoVault answers before doing anything |
+
+A login is never retried after a reset, a timeout, HTTP 502 or 504, or any
+other 503: the request may have reached GoVault and spent a SecretID use or an
+assertion. A sealed vault is retried within the budget because GoVault refuses
+the request before any work, and a new active instance can be sealed for a
+moment while it unseals; if it stays sealed the operation fails once the budget
+is spent. Certificate errors and unknown host names fail at once. Retries are
+logged at debug level with the method, the attempt and the reason only; bodies,
+URLs, tokens and values are never logged.
 
 ## Ephemeral secrets
 

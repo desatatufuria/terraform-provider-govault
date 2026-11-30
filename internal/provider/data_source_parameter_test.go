@@ -53,7 +53,7 @@ func parameterTestServer(t *testing.T) *govaultclient.Client {
 		}
 	}))
 	t.Cleanup(server.Close)
-	client, err := govaultclient.New(govaultclient.Config{Address: server.URL, Token: parameterTokenCanary, CACertFile: writeServerCA(t, server)})
+	client, err := govaultclient.New(govaultclient.Config{Address: server.URL, Token: parameterTokenCanary, CACertFile: writeServerCA(t, server), RetryTimeout: noRetries()})
 	if err != nil || client.Authenticate(context.Background()) != nil {
 		t.Fatalf("configure client: %v", err)
 	}

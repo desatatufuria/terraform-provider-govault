@@ -18,4 +18,7 @@ provider "govault" {
   # approle_namespace = "team-a"
 
   ca_cert_file = "/etc/govault/ca.pem"
+
+  # Seconds one operation may spend retrying during a failover (0 disables).
+  # retry_timeout_seconds = 60
 }
