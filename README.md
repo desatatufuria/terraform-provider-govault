@@ -165,10 +165,10 @@ may spend retrying: 60 by default, at most 3600, and `0` disables retries.
 
 A login is never retried after a reset, a timeout, HTTP 502 or 504, or any
 other 503: the request may have reached GoVault and spent a SecretID use or an
-assertion. A sealed vault is retried within the budget because GoVault refuses
-the request before any work, and a new active instance can be sealed for a
-moment while it unseals; if it stays sealed the operation fails once the budget
-is spent. Certificate errors and unknown host names fail at once. Retries are
+assertion. A 503 "vault is sealed" is retried for 5 s at most (never beyond
+`retry_timeout_seconds`): GoVault unseals before it serves and a persisted seal
+in HA mode waits for an administrator, so only the moment a provider switch
+seals and unseals the vault is worth waiting for. Certificate errors and unknown host names fail at once. Retries are
 logged at debug level with the method, the attempt and the reason only; bodies,
 URLs, tokens and values are never logged.
 

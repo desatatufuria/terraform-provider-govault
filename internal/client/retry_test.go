@@ -476,3 +476,55 @@ func TestWorkloadLoginRetriesOnlyRefusals(t *testing.T) {
 		})
 	}
 }
+
+// A sealed vault needs an administrator, except for the moment a provider
+// switch seals and unseals it: sealed answers are retried for 5 s at most.
+func TestSealedAnswersRetryOnlyBriefly(t *testing.T) {
+	t.Parallel()
+	sealed := statusAnswer(http.StatusServiceUnavailable, "", `{"error":"vault is sealed","code":"service_unavailable"}`)
+	operations := map[string]func(*Client) error{
+		"read": func(c *Client) error { _, err := c.ReadSecret(context.Background(), "app/key", 0); return err },
+		"login": func(c *Client) error {
+			_, err := c.LoginAppRole(context.Background(), "", "role-canary", "secret-canary")
+			return err
+		},
+	}
+	tests := map[string]struct {
+		budget      time.Duration
+		failures    int32
+		wantWaits   []time.Duration
+		wantSuccess bool
+	}{
+		"stays sealed: fails within 5 s":    {time.Minute, 1000, []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second}, false},
+		"provider switch transient":         {time.Minute, 2, []time.Duration{500 * time.Millisecond, time.Second}, true},
+		"budget below the cap still bounds": {2 * time.Second, 1000, []time.Duration{500 * time.Millisecond, time.Second}, false},
+		"zero budget disables":              {0, 1000, nil, false},
+	}
+	for opName, operation := range operations {
+		for name, test := range tests {
+			t.Run(opName+": "+name, func(t *testing.T) {
+				t.Parallel()
+				success := func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodPost {
+						appRoleAnswer(w, r)
+						return
+					}
+					secretAnswer(w, r)
+				}
+				handler, requests := failThenServe(test.failures, sealed, success)
+				client := readClient(t, handler)
+				clock := installFakeRetry(client, test.budget)
+				err := operation(client)
+				waits := clock.recorded()
+				if (err == nil) != test.wantSuccess || len(waits) != len(test.wantWaits) || int(requests.Load()) != len(test.wantWaits)+1 {
+					t.Fatalf("error = %v, waits = %v, requests = %d", err, waits, requests.Load())
+				}
+				for i := range waits {
+					if waits[i] != test.wantWaits[i] {
+						t.Fatalf("waits = %v, want %v", waits, test.wantWaits)
+					}
+				}
+			})
+		}
+	}
+}

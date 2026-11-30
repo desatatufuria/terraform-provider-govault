@@ -25,6 +25,12 @@ const (
 	// MaxRetryTimeout bounds a configured budget.
 	MaxRetryTimeout = time.Hour
 
+	// sealedRetryCap bounds the retrying of "vault is sealed". GoVault unseals
+	// before it serves and a persisted HA seal waits for an administrator, so a
+	// sealed vault normally needs a person; only a provider switch seals and
+	// unseals it within one request, for a moment.
+	sealedRetryCap = 5 * time.Second
+
 	retryBaseDelay = 500 * time.Millisecond
 	retryMaxDelay  = 8 * time.Second
 	// maxRefusalBody bounds what is read of a 503 to tell a refusal apart.
@@ -46,13 +52,14 @@ const (
 	retryRefusedOnly
 )
 
+const sealedMessage = "vault is sealed"
+
 // refusalMessages are the 503 answers GoVault gives before any handler runs:
-// the seal guard, the persistence gate and a standby instance. A sealed vault
-// is retried within the budget: the guard refuses before doing anything, and a
-// new active instance can be sealed for a moment while it unseals.
+// the seal guard, the persistence gate and a standby instance. A sealed answer
+// is retried only for sealedRetryCap.
 var refusalMessages = map[string]struct{}{
-	"vault is sealed":                                        {},
-	"persistence temporarily unavailable":                    {},
+	sealedMessage:                         {},
+	"persistence temporarily unavailable": {},
 	"this instance is a standby: another instance is active": {},
 }
 
@@ -101,7 +108,7 @@ func retryBudget(configured *time.Duration) (time.Duration, error) {
 // class allows it and the budget lasts. It returns the last response or the
 // sanitized last error. Bodies and URLs never reach the log.
 func (c *Client) do(ctx context.Context, class retryClass, build func() (*http.Request, error)) (*http.Response, error) {
-	var deadline time.Time
+	var started, deadline time.Time
 	for attempt := 1; ; attempt++ {
 		request, err := build()
 		if err != nil {
@@ -112,16 +119,17 @@ func (c *Client) do(ctx context.Context, class retryClass, build func() (*http.R
 			return finish(response, err)
 		}
 		if deadline.IsZero() {
-			deadline = c.retry.now().Add(c.retry.budget)
+			started = c.retry.now()
+			deadline = started.Add(c.retry.budget)
 		}
 		var retryAfter time.Duration
-		var retry bool
+		var retry, sealed bool
 		reason := ""
 		if err != nil {
 			retry = retryableTransportError(class, err)
 			reason = "connection failure"
 		} else {
-			retry, retryAfter = c.retryableResponse(class, response)
+			retry, retryAfter, sealed = c.retryableResponse(class, response)
 			reason = "HTTP " + strconv.Itoa(response.StatusCode)
 		}
 		if !retry {
@@ -131,7 +139,11 @@ func (c *Client) do(ctx context.Context, class retryClass, build func() (*http.R
 		if retryAfter > wait {
 			wait = retryAfter
 		}
-		if c.retry.now().Add(wait).After(deadline) {
+		limit := deadline
+		if sealed {
+			limit = started.Add(min(sealedRetryCap, c.retry.budget))
+		}
+		if c.retry.now().Add(wait).After(limit) {
 			return finish(response, err)
 		}
 		if response != nil {
@@ -192,25 +204,28 @@ func permanentTransportError(err error) bool {
 		errors.As(err, &invalid) || errors.As(err, &record) || (errors.As(err, &dns) && dns.IsNotFound)
 }
 
-func (c *Client) retryableResponse(class retryClass, response *http.Response) (bool, time.Duration) {
+// retryableResponse reports whether the answer may be retried, the wait it
+// asks for, and whether it is a sealed vault (retried only briefly).
+func (c *Client) retryableResponse(class retryClass, response *http.Response) (bool, time.Duration, bool) {
 	switch response.StatusCode {
 	case http.StatusTooManyRequests:
-		return true, c.retryAfter(response)
+		return true, c.retryAfter(response), false
 	case http.StatusServiceUnavailable:
-		if class == retryRead || refusedBeforeHandling(response) {
-			return true, c.retryAfter(response)
+		message, refused := refusalBeforeHandling(response)
+		if class == retryRead || refused {
+			return true, c.retryAfter(response), message == sealedMessage
 		}
 	case http.StatusBadGateway, http.StatusGatewayTimeout:
 		// A proxy may have forwarded the request before it failed.
-		return class == retryRead, 0
+		return class == retryRead, 0, false
 	}
-	return false, 0
+	return false, 0, false
 }
 
-// refusedBeforeHandling reads the start of a 503 body to recognise a refusal
+// refusalBeforeHandling reads the start of a 503 body to recognise a refusal
 // GoVault makes before any handler runs, and puts the bytes back for the
 // caller. The body is only compared, never kept or logged.
-func refusedBeforeHandling(response *http.Response) bool {
+func refusalBeforeHandling(response *http.Response) (string, bool) {
 	original := response.Body
 	head, err := io.ReadAll(io.LimitReader(original, maxRefusalBody))
 	response.Body = struct {
@@ -218,18 +233,21 @@ func refusedBeforeHandling(response *http.Response) bool {
 		io.Closer
 	}{io.MultiReader(bytes.NewReader(head), original), original}
 	if err != nil {
-		return false
+		return "", false
 	}
 	var payload struct {
 		Error   string `json:"error"`
 		Message string `json:"message"`
 	}
 	if json.Unmarshal(head, &payload) != nil {
-		return false
+		return "", false
 	}
-	_, byError := refusalMessages[payload.Error]
-	_, byMessage := refusalMessages[payload.Message]
-	return byError || byMessage
+	for _, message := range []string{payload.Error, payload.Message} {
+		if _, ok := refusalMessages[message]; ok {
+			return message, true
+		}
+	}
+	return "", false
 }
 
 // retryAfter parses Retry-After as seconds or an HTTP date. An invalid value
