@@ -108,19 +108,32 @@ func retryBudget(configured *time.Duration) (time.Duration, error) {
 // class allows it and the budget lasts. It returns the last response or the
 // sanitized last error. Bodies and URLs never reach the log.
 func (c *Client) do(ctx context.Context, class retryClass, build func() (*http.Request, error)) (*http.Response, error) {
-	var started, deadline time.Time
+	if c.retry.budget <= 0 {
+		request, err := build()
+		if err != nil {
+			return nil, ErrRequestFailed
+		}
+		return finish(c.httpClient.Do(request))
+	}
+	// The budget starts before the first attempt and cuts every attempt at the
+	// time left, so a hung handshake or a silent peer cannot outlive it.
+	started := c.retry.now()
+	deadline := started.Add(c.retry.budget)
 	for attempt := 1; ; attempt++ {
 		request, err := build()
 		if err != nil {
 			return nil, ErrRequestFailed
 		}
-		response, err := c.httpClient.Do(request)
-		if c.retry.budget <= 0 || ctx.Err() != nil {
-			return finish(response, err)
+		attemptCtx, cancel := context.WithTimeout(request.Context(), deadline.Sub(c.retry.now()))
+		response, err := c.httpClient.Do(request.WithContext(attemptCtx))
+		if err != nil {
+			cancel()
+		} else {
+			// The caller reads the body after do returns; closing it ends the attempt.
+			response.Body = cancelOnClose{ReadCloser: response.Body, cancel: cancel}
 		}
-		if deadline.IsZero() {
-			started = c.retry.now()
-			deadline = started.Add(c.retry.budget)
+		if ctx.Err() != nil {
+			return finish(response, err)
 		}
 		var retryAfter time.Duration
 		var retry, sealed bool
@@ -157,6 +170,17 @@ func (c *Client) do(ctx context.Context, class retryClass, build func() (*http.R
 			return nil, sanitizedRequestError(err)
 		}
 	}
+}
+
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b cancelOnClose) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
 }
 
 func finish(response *http.Response, err error) (*http.Response, error) {

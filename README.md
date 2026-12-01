@@ -165,7 +165,15 @@ may spend retrying: 60 by default, at most 3600, and `0` disables retries.
 
 A login is never retried after a reset, a timeout, HTTP 502 or 504, or any
 other 503: the request may have reached GoVault and spent a SecretID use or an
-assertion. A 503 "vault is sealed" is retried for 5 s at most (never beyond
+assertion. In particular, while the old active instance loses its lock or its
+database, it answers logins with 503 "authentication temporarily unavailable"
+and `Retry-After: 1`. The provider deliberately does not retry that answer,
+because the SecretID use may already be spent, so a login in that window
+fails: run the Terraform operation again (with a SecretID that still has uses).
+
+Every attempt, the first included, is cut at the time left in the budget, so a
+peer that never completes the TLS handshake or never answers cannot make one
+operation outlast `retry_timeout_seconds`. A 503 "vault is sealed" is retried for 5 s at most (never beyond
 `retry_timeout_seconds`): GoVault unseals before it serves and a persisted seal
 in HA mode waits for an administrator, so only the moment a provider switch
 seals and unseals the vault is worth waiting for. Certificate errors and unknown host names fail at once. Retries are

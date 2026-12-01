@@ -388,6 +388,7 @@ func TestLoginRetriesOnlyWhatTheServerProvablyRefused(t *testing.T) {
 
 	uncertain := map[string]http.HandlerFunc{
 		"handler unavailable": statusAnswer(http.StatusServiceUnavailable, "1", `{"error":"service temporarily unavailable","code":"service_unavailable"}`),
+		"login outage 503":    statusAnswer(http.StatusServiceUnavailable, "1", `{"error":"authentication temporarily unavailable","code":"service_unavailable"}`),
 		"unreadable 503":      statusAnswer(http.StatusServiceUnavailable, "1", `not json`),
 		"bad gateway":         statusAnswer(http.StatusBadGateway, "", ``),
 		"gateway timeout":     statusAnswer(http.StatusGatewayTimeout, "", ``),
@@ -523,6 +524,87 @@ func TestSealedAnswersRetryOnlyBriefly(t *testing.T) {
 					if waits[i] != test.wantWaits[i] {
 						t.Fatalf("waits = %v, want %v", waits, test.wantWaits)
 					}
+				}
+			})
+		}
+	}
+}
+
+// An attempt never outlives the retry budget: the first one and the last one
+// are cut at the time left, whatever the client timeout.
+func TestAttemptsStopAtTheRetryBudget(t *testing.T) {
+	t.Parallel()
+	silentTLS, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held sync.Mutex
+	var connections []net.Conn
+	go func() {
+		for {
+			connection, err := silentTLS.Accept()
+			if err != nil {
+				return
+			}
+			// Accept the connection and never answer the TLS handshake.
+			held.Lock()
+			connections = append(connections, connection)
+			held.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = silentTLS.Close()
+		held.Lock()
+		defer held.Unlock()
+		for _, connection := range connections {
+			_ = connection.Close()
+		}
+	})
+	release := make(chan struct{})
+	silentHTTP := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(silentHTTP.Close)
+	t.Cleanup(func() { close(release) })
+
+	peers := map[string]func(t *testing.T) *Client{
+		"peer never completes TLS": func(t *testing.T) *Client {
+			client, err := NewProtocolClient(Config{Address: "https://" + silentTLS.Addr().String(), Timeout: 10 * time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return client
+		},
+		"peer never answers": func(t *testing.T) *Client {
+			return newTestProtocolClient(t, silentHTTP, 10*time.Second)
+		},
+	}
+	operations := map[string]func(*Client) error{
+		"read": func(c *Client) error {
+			c.token, c.namespace = "gv.token", "team-a"
+			_, err := c.ReadSecret(context.Background(), "app/key", 0)
+			return err
+		},
+		"login": func(c *Client) error {
+			_, err := c.LoginAppRole(context.Background(), "", "role-canary", "secret-canary")
+			return err
+		},
+	}
+	for peerName, peer := range peers {
+		for opName, operation := range operations {
+			t.Run(peerName+": "+opName, func(t *testing.T) {
+				t.Parallel()
+				client := peer(t)
+				client.retry = newRetryPolicy(time.Second)
+				started := time.Now()
+				err := operation(client)
+				elapsed := time.Since(started)
+				if !errors.Is(err, context.DeadlineExceeded) || elapsed > 2*time.Second {
+					t.Fatalf("error = %v, elapsed = %v, want a timeout within the 1 s budget", err, elapsed)
 				}
 			})
 		}

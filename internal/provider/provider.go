@@ -120,7 +120,7 @@ func (p *goVaultProvider) Schema(_ context.Context, _ provider.SchemaRequest, re
 			"retry_timeout_seconds": schema.Int64Attribute{
 				Description: "Optional. Seconds one operation may spend retrying while GoVault fails over to a standby instance (default 60, at most 3600; 0 disables retries). " +
 					"Reads are retried on connection failures, timeouts and HTTP 429, 502, 503 and 504, honouring Retry-After. " +
-					"Logins issue a session, so they are retried only when the request never reached GoVault (the connection was refused) or GoVault refused it before doing anything (429, or 503 from a sealed vault, a standby instance or unavailable persistence). A sealed vault is retried for 5 seconds at most.",
+					"Logins issue a session, so they are retried only when the request never reached GoVault (the connection was refused) or GoVault refused it before doing anything (429, or 503 from a sealed vault, a standby instance or unavailable persistence). A sealed vault is retried for 5 seconds at most. A login answered with 503 \"authentication temporarily unavailable\" (the old active instance during a lock loss or a database outage) is not retried, because the SecretID use may already be spent: that login fails. Every attempt is cut at the time left in the budget.",
 				Optional: true,
 				Validators: []validator.Int64{
 					int64validator.Between(0, maxRetryTimeoutSeconds),
