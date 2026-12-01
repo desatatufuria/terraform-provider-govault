@@ -117,15 +117,9 @@ func (c *Client) getParameterBody(ctx context.Context, path string, query url.Va
 		return nil, ErrInvalidConfiguration
 	}
 	requestURL := c.baseURL + "/ns/" + url.PathEscape(namespace) + path + "?" + query.Encode()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+	response, err := c.do(ctx, retryRead, authorizedGet(ctx, requestURL, token))
 	if err != nil {
-		return nil, ErrRequestFailed
-	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Accept", "application/json")
-	response, err := c.httpClient.Do(request)
-	if err != nil {
-		return nil, sanitizedRequestError(err)
+		return nil, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {

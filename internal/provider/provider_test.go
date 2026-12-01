@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	govaultclient "github.com/desatatufuria/terraform-provider-govault/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -45,7 +47,7 @@ func TestSchemaContainsOnlyNonSecretSelectors(t *testing.T) {
 	want := map[string]bool{
 		"address": true, "auth_method": true, "token_env": true, "ca_cert_file": true,
 		"workload_role_ref": true, "workload_assertion_env": true, "workload_assertion_file": true,
-		"approle_namespace": true,
+		"approle_namespace": true, "retry_timeout_seconds": true,
 	}
 	if len(s.Attributes) != len(want) {
 		t.Fatalf("got %d attributes, want %d: %#v", len(s.Attributes), len(want), s.Attributes)
@@ -526,7 +528,7 @@ func providerSchema(t *testing.T) providerschema.Schema {
 }
 
 func configFor(s providerschema.Schema, address, authMethod, tokenEnv, caCertFile any, workload ...any) tfsdk.Config {
-	values := []any{nil, nil, nil, nil}
+	values := []any{nil, nil, nil, nil, nil}
 	copy(values, workload)
 	objectType := tftypes.Object{AttributeTypes: map[string]tftypes.Type{
 		"address":           tftypes.String,
@@ -535,6 +537,7 @@ func configFor(s providerschema.Schema, address, authMethod, tokenEnv, caCertFil
 		"ca_cert_file":      tftypes.String,
 		"approle_namespace": tftypes.String,
 		"workload_role_ref": tftypes.String, "workload_assertion_env": tftypes.String, "workload_assertion_file": tftypes.String,
+		"retry_timeout_seconds": tftypes.Number,
 	}}
 	return tfsdk.Config{
 		Raw: tftypes.NewValue(objectType, map[string]tftypes.Value{
@@ -546,9 +549,64 @@ func configFor(s providerschema.Schema, address, authMethod, tokenEnv, caCertFil
 			"workload_assertion_env":  tftypes.NewValue(tftypes.String, values[1]),
 			"workload_assertion_file": tftypes.NewValue(tftypes.String, values[2]),
 			"approle_namespace":       tftypes.NewValue(tftypes.String, values[3]),
+			"retry_timeout_seconds":   tftypes.NewValue(tftypes.Number, values[4]),
 		}),
 		Schema: s,
 	}
+}
+
+func TestConfigureRetryTimeoutBoundsRetries(t *testing.T) {
+	tests := map[string]struct {
+		seconds      any
+		wantError    string
+		wantRequests int
+	}{
+		"default retries a takeover": {nil, "", 2},
+		"configured budget retries":  {big.NewFloat(5), "", 2},
+		"zero disables retries":      {big.NewFloat(0), "GoVault authentication failed", 1},
+		"negative is rejected":       {big.NewFloat(-1), "Invalid retry timeout", 0},
+		"longer than an hour":        {big.NewFloat(3601), "Invalid retry timeout", 0},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			requests := 0
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests++
+				if requests == 1 {
+					// A standby answers while the takeover runs.
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"message":"this instance is a standby: another instance is active"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"namespace":"team-a"}`))
+			}))
+			defer server.Close()
+			p := &goVaultProvider{version: "test", lookupEnv: mapLookup(map[string]string{defaultTokenEnv: "gv.retry-token"})}
+			s := providerSchema(t)
+			request := provider.ConfigureRequest{Config: configFor(s, server.URL, tokenAuth, nil, writeServerCA(t, server), nil, nil, nil, nil, test.seconds)}
+			var response provider.ConfigureResponse
+			p.Configure(context.Background(), request, &response)
+			if requests != test.wantRequests {
+				t.Fatalf("requests = %d, want %d", requests, test.wantRequests)
+			}
+			if test.wantError == "" {
+				if response.Diagnostics.HasError() {
+					t.Fatalf("unexpected diagnostics: %v", response.Diagnostics)
+				}
+				return
+			}
+			if !hasDiagnosticSummary(response.Diagnostics.Errors(), test.wantError) {
+				t.Fatalf("missing diagnostic %q in %v", test.wantError, response.Diagnostics)
+			}
+		})
+	}
+}
+
+// noRetries keeps tests of one failed answer to one request; retries have their
+// own tests.
+func noRetries() *time.Duration {
+	zero := time.Duration(0)
+	return &zero
 }
 
 func optionalString(value string) any {

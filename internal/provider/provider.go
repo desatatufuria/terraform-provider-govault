@@ -6,8 +6,10 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	govaultclient "github.com/desatatufuria/terraform-provider-govault/internal/client"
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -61,7 +63,11 @@ type providerModel struct {
 	WorkloadAssertionFile types.String `tfsdk:"workload_assertion_file"`
 	AppRoleNamespace      types.String `tfsdk:"approle_namespace"`
 	CACertFile            types.String `tfsdk:"ca_cert_file"`
+	RetryTimeoutSeconds   types.Int64  `tfsdk:"retry_timeout_seconds"`
 }
+
+// maxRetryTimeoutSeconds is the largest retry_timeout_seconds accepted.
+var maxRetryTimeoutSeconds = int64(govaultclient.MaxRetryTimeout / time.Second)
 
 // New returns a provider factory for Terraform protocol servers and tests.
 func New(version string) func() provider.Provider {
@@ -111,6 +117,15 @@ func (p *goVaultProvider) Schema(_ context.Context, _ provider.SchemaRequest, re
 				Optional: true, Description: "AppRole mode only: optional GoVault namespace containing the AppRole.",
 				Validators: []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
+			"retry_timeout_seconds": schema.Int64Attribute{
+				Description: "Optional. Seconds one operation may spend retrying while GoVault fails over to a standby instance (default 60, at most 3600; 0 disables retries). " +
+					"Reads are retried on connection failures, timeouts and HTTP 429, 502, 503 and 504, honouring Retry-After. " +
+					"Logins issue a session, so they are retried only when the request never reached GoVault (the connection was refused) or GoVault refused it before doing anything (429, or 503 from a sealed vault, a standby instance or unavailable persistence). A sealed vault is retried for 5 seconds at most. A login answered with 503 \"authentication temporarily unavailable\" (the old active instance during a lock loss or a database outage) is not retried, because the SecretID use may already be spent: that login fails. Every attempt is cut at the time left in the budget.",
+				Optional: true,
+				Validators: []validator.Int64{
+					int64validator.Between(0, maxRetryTimeoutSeconds),
+				},
+			},
 			"ca_cert_file": schema.StringAttribute{
 				Description: "Optional path to a PEM-encoded CA certificate file used to verify GoVault. It must be a regular file of at most 1 MiB and it is added to the system trust roots, not substituted for them.",
 				Optional:    true,
@@ -159,6 +174,16 @@ func (p *goVaultProvider) Configure(ctx context.Context, req provider.ConfigureR
 }
 
 func (p *goVaultProvider) configureClient(ctx context.Context, config providerModel, lookupEnv func(string) (string, bool), diagnostics *diag.Diagnostics) govaultAPI {
+	var retryTimeout *time.Duration
+	if !config.RetryTimeoutSeconds.IsNull() {
+		seconds := config.RetryTimeoutSeconds.ValueInt64()
+		if seconds < 0 || seconds > maxRetryTimeoutSeconds {
+			diagnostics.AddError("Invalid retry timeout", "retry_timeout_seconds must be between 0 and 3600.")
+			return nil
+		}
+		budget := time.Duration(seconds) * time.Second
+		retryTimeout = &budget
+	}
 	method := config.AuthMethod.ValueString()
 	if method != tokenAuth && method != workloadAuth && method != appRoleAuth {
 		diagnostics.AddError("Unsupported authentication method", "The provider auth_method must be \"token\", \"workload\", or \"approle\".")
@@ -186,7 +211,7 @@ func (p *goVaultProvider) configureClient(ctx context.Context, config providerMo
 			diagnostics.AddError("Missing GoVault token", "The environment variable selected by token_env is not set or is empty.")
 			return nil
 		}
-		client, err := govaultclient.New(govaultclient.Config{Address: config.Address.ValueString(), Token: token, CACertFile: config.CACertFile.ValueString()})
+		client, err := govaultclient.New(govaultclient.Config{Address: config.Address.ValueString(), Token: token, CACertFile: config.CACertFile.ValueString(), RetryTimeout: retryTimeout})
 		if err != nil {
 			diagnostics.AddError("Invalid GoVault client configuration", err.Error())
 			return nil
@@ -216,7 +241,7 @@ func (p *goVaultProvider) configureClient(ctx context.Context, config providerMo
 			diagnostics.AddError("Missing AppRole credentials", "GOVAULT_ROLE_ID and GOVAULT_SECRET_ID must both be set and non-empty.")
 			return nil
 		}
-		client, err := govaultclient.NewProtocolClient(govaultclient.Config{Address: config.Address.ValueString(), CACertFile: config.CACertFile.ValueString()})
+		client, err := govaultclient.NewProtocolClient(govaultclient.Config{Address: config.Address.ValueString(), CACertFile: config.CACertFile.ValueString(), RetryTimeout: retryTimeout})
 		if err != nil {
 			diagnostics.AddError("Invalid GoVault client configuration", err.Error())
 			return nil
@@ -245,7 +270,7 @@ func (p *goVaultProvider) configureClient(ctx context.Context, config providerMo
 		diagnostics.AddError("Invalid workload assertion environment selector", "The provider workload_assertion_env "+envSelectorRule+".")
 		return nil
 	}
-	client, err := govaultclient.NewProtocolClient(govaultclient.Config{Address: config.Address.ValueString(), CACertFile: config.CACertFile.ValueString()})
+	client, err := govaultclient.NewProtocolClient(govaultclient.Config{Address: config.Address.ValueString(), CACertFile: config.CACertFile.ValueString(), RetryTimeout: retryTimeout})
 	if err != nil {
 		diagnostics.AddError("Invalid GoVault client configuration", err.Error())
 		return nil
@@ -285,6 +310,7 @@ func validateKnownConfiguration(config providerModel) diag.Diagnostics {
 		"workload_assertion_file": config.WorkloadAssertionFile,
 		"approle_namespace":       config.AppRoleNamespace,
 		"ca_cert_file":            config.CACertFile,
+		"retry_timeout_seconds":   config.RetryTimeoutSeconds,
 	}
 
 	var diagnostics diag.Diagnostics

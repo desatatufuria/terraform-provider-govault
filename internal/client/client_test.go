@@ -314,7 +314,7 @@ func newTestClient(t *testing.T, server *httptest.Server, address, token string,
 	if err := os.WriteFile(caFile, pemData, 0o600); err != nil {
 		t.Fatalf("write CA: %v", err)
 	}
-	client, err := New(Config{Address: address, Token: token, CACertFile: caFile, Timeout: timeout})
+	client, err := New(Config{Address: address, Token: token, CACertFile: caFile, Timeout: timeout, RetryTimeout: noRetries()})
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}

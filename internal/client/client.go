@@ -48,6 +48,9 @@ type Config struct {
 	Token      string
 	CACertFile string
 	Timeout    time.Duration
+	// RetryTimeout bounds the time spent retrying one operation through a
+	// GoVault takeover. Nil means DefaultRetryTimeout; zero disables retries.
+	RetryTimeout *time.Duration
 }
 
 type Client struct {
@@ -55,6 +58,7 @@ type Client struct {
 	token      string
 	httpClient *http.Client
 	now        func() time.Time
+	retry      retryPolicy
 
 	mu        sync.RWMutex
 	namespace string
@@ -145,11 +149,16 @@ func newProtocolClient(config Config) (*Client, error) {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
+	budget, err := retryBudget(config.RetryTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("%w: retry timeout must be between 0 and %s", ErrInvalidConfiguration, MaxRetryTimeout)
+	}
 
 	return &Client{
 		baseURL: baseURL,
 		token:   config.Token,
 		now:     time.Now,
+		retry:   newRetryPolicy(budget),
 		httpClient: &http.Client{
 			Transport: transport,
 			Timeout:   timeout,
@@ -161,7 +170,8 @@ func newProtocolClient(config Config) (*Client, error) {
 }
 
 // LoginWorkload exchanges one external assertion for one GoVault session.
-// It performs exactly one HTTP request and never retries or follows redirects.
+// It never follows redirects, and sends the login again only when it provably
+// never reached GoVault or GoVault refused it before doing anything.
 func (c *Client) LoginWorkload(ctx context.Context, roleRef, assertion string) (WorkloadSession, error) {
 	if strings.Trim(roleRef, " \t\n\r\v\f") == "" || len(roleRef) > 128 ||
 		strings.Trim(assertion, " \t\n\r\v\f") == "" || len(assertion) > maxWorkloadAssertionBytes || !utf8.ValidString(assertion) {
@@ -174,15 +184,9 @@ func (c *Client) LoginWorkload(ctx context.Context, roleRef, assertion string) (
 	if err != nil {
 		return WorkloadSession{}, ErrRequestFailed
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+workloadLoginPath, bytes.NewReader(body))
+	response, err := c.do(ctx, retryRefusedOnly, jsonPost(ctx, c.baseURL+workloadLoginPath, body))
 	if err != nil {
-		return WorkloadSession{}, ErrRequestFailed
-	}
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("Content-Type", "application/json")
-	response, err := c.httpClient.Do(request)
-	if err != nil {
-		return WorkloadSession{}, sanitizedRequestError(err)
+		return WorkloadSession{}, err
 	}
 	defer response.Body.Close()
 
@@ -210,7 +214,9 @@ func (c *Client) LoginWorkload(ctx context.Context, roleRef, assertion string) (
 }
 
 // LoginAppRole exchanges one RoleID and SecretID for one GoVault session.
-// It performs exactly one HTTP request and never retries or follows redirects.
+// It never follows redirects, and sends the login again only when it provably
+// never reached GoVault or GoVault refused it before doing anything: a login
+// may spend a SecretID use.
 func (c *Client) LoginAppRole(ctx context.Context, namespace, roleID, secretID string) (AppRoleSession, error) {
 	if strings.TrimSpace(roleID) == "" || strings.TrimSpace(secretID) == "" ||
 		(namespace != "" && strings.TrimSpace(namespace) == "") {
@@ -236,15 +242,9 @@ func (c *Client) LoginAppRole(ctx context.Context, namespace, roleID, secretID s
 	if namespace != "" {
 		path = "/ns/" + url.PathEscape(namespace) + appRoleLoginPath
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(requestBody))
+	response, err := c.do(ctx, retryRefusedOnly, jsonPost(ctx, c.baseURL+path, requestBody))
 	if err != nil {
-		return AppRoleSession{}, ErrRequestFailed
-	}
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("Content-Type", "application/json")
-	response, err := c.httpClient.Do(request)
-	if err != nil {
-		return AppRoleSession{}, sanitizedRequestError(err)
+		return AppRoleSession{}, err
 	}
 	defer response.Body.Close()
 	payload, err := readBoundedBody(response.Body, maxWorkloadLoginBody)
@@ -359,16 +359,9 @@ func (c *Client) Authenticate(ctx context.Context) error {
 	c.mu.RLock()
 	token := c.token
 	c.mu.RUnlock()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+whoAmIPath, nil)
+	response, err := c.do(ctx, retryRead, authorizedGet(ctx, c.baseURL+whoAmIPath, token))
 	if err != nil {
-		return ErrRequestFailed
-	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Accept", "application/json")
-
-	response, err := c.httpClient.Do(request)
-	if err != nil {
-		return sanitizedRequestError(err)
+		return err
 	}
 	defer response.Body.Close()
 
@@ -455,15 +448,9 @@ func (c *Client) ReadSecret(ctx context.Context, path string, version int64) (Se
 		query.Set("version", fmt.Sprint(version))
 	}
 	requestURL := c.baseURL + "/ns/" + url.PathEscape(namespace) + "/secrets/item?" + query.Encode()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+	response, err := c.do(ctx, retryRead, authorizedGet(ctx, requestURL, token))
 	if err != nil {
-		return Secret{}, ErrRequestFailed
-	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Accept", "application/json")
-	response, err := c.httpClient.Do(request)
-	if err != nil {
-		return Secret{}, sanitizedRequestError(err)
+		return Secret{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusUnauthorized {
@@ -488,6 +475,33 @@ func (c *Client) ReadSecret(ctx context.Context, path string, version int64) (Se
 		return Secret{}, ErrInvalidResponse
 	}
 	return secret, nil
+}
+
+// authorizedGet builds one read. Each attempt gets a fresh request.
+func authorizedGet(ctx context.Context, requestURL, token string) func() (*http.Request, error) {
+	return func() (*http.Request, error) {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Accept", "application/json")
+		return request, nil
+	}
+}
+
+// jsonPost builds one unauthenticated JSON POST. Each attempt resends the same
+// body from the start.
+func jsonPost(ctx context.Context, requestURL string, body []byte) func() (*http.Request, error) {
+	return func() (*http.Request, error) {
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		request.Header.Set("Accept", "application/json")
+		request.Header.Set("Content-Type", "application/json")
+		return request, nil
+	}
 }
 
 func normalizeAddress(raw string) (string, error) {

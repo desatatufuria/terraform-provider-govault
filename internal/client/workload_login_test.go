@@ -215,7 +215,7 @@ func newTestProtocolClient(t *testing.T, server *httptest.Server, timeout time.D
 	if certificate == nil || os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw}), 0o600) != nil {
 		t.Fatal("prepare test CA")
 	}
-	client, err := NewProtocolClient(Config{Address: server.URL, CACertFile: caFile, Timeout: timeout})
+	client, err := NewProtocolClient(Config{Address: server.URL, CACertFile: caFile, Timeout: timeout, RetryTimeout: noRetries()})
 	if err != nil {
 		t.Fatalf("new protocol client: %v", err)
 	}

@@ -202,7 +202,7 @@ func TestWorkloadSessionFailedFlightAllowsRetry(t *testing.T) {
 
 func testWorkloadClient(t *testing.T, server *httptest.Server) *govaultclient.Client {
 	t.Helper()
-	client, err := govaultclient.NewProtocolClient(govaultclient.Config{Address: server.URL, CACertFile: writeServerCA(t, server)})
+	client, err := govaultclient.NewProtocolClient(govaultclient.Config{Address: server.URL, CACertFile: writeServerCA(t, server), RetryTimeout: noRetries()})
 	if err != nil {
 		t.Fatal(err)
 	}
