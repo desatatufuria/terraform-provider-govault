@@ -13,10 +13,15 @@
   operation (default 60, at most 3600, `0` disables). A 503 "vault is sealed"
   is retried for 5 s at most: a sealed vault normally waits for an
   administrator, and only a provider switch seals it for a moment. Every
-  attempt is cut at the time left in the budget. A login answered with 503
-  "authentication temporarily unavailable" (the old active instance during a
-  lock loss or a database outage) is deliberately not retried, because the
-  SecretID use may already be spent, so a login in that window fails.
+  attempt is cut at the time left in the budget.
+- AppRole and workload logins answered with 503 and the header
+  `GoVault-Login-Not-Applied: true` (GoVault proves the login spent no SecretID
+  use and issued no token) are retried within `retry_timeout_seconds`. The
+  marker counts only on a 503 with exactly one header set to `true`; a body
+  `reason` other than `login_not_applied` voids it. A login 503 without the
+  marker, such as "authentication temporarily unavailable" when the use may be
+  spent, is still not retried and fails. Requires a GoVault server that sends
+  the marker; with an older server logins behave as before.
 - `govault_value` ephemeral resource: reads one name, whether GoVault holds it as
   a secret or as a parameter, and returns `kind`, `value` and `version` without
   storing them in the plan or the state. Requires a GoVault server that offers
