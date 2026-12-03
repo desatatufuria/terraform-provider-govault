@@ -47,12 +47,21 @@ const (
 	// retryRefusedOnly is for requests that create something (a login issues
 	// a token and may spend a SecretID use). One is sent again only when it
 	// provably never reached the server (a failed dial) or the server says it
-	// refused it before doing anything (429, or a 503 from the seal guard, the
-	// persistence gate or a standby instance).
+	// refused it before doing anything (429, a 503 from the seal guard, the
+	// persistence gate or a standby instance, or a 503 marked
+	// GoVault-Login-Not-Applied).
 	retryRefusedOnly
 )
 
 const sealedMessage = "vault is sealed"
+
+// The marker of a login 503 that GoVault proves changed nothing: no SecretID
+// use spent, no token issued. Only the header counts; the body field, when
+// present, must confirm it.
+const (
+	loginNotAppliedHeader = "GoVault-Login-Not-Applied"
+	loginNotAppliedReason = "login_not_applied"
+)
 
 // refusalMessages are the 503 answers GoVault gives before any handler runs:
 // the seal guard, the persistence gate and a standby instance. A sealed answer
@@ -247,8 +256,10 @@ func (c *Client) retryableResponse(class retryClass, response *http.Response) (b
 }
 
 // refusalBeforeHandling reads the start of a 503 body to recognise a refusal
-// GoVault makes before any handler runs, and puts the bytes back for the
-// caller. The body is only compared, never kept or logged.
+// GoVault makes before any handler runs, or a login it marks as not applied,
+// and puts the bytes back for the caller. The body is only compared, never
+// kept or logged. It is called for 503 answers only: a marker on any other
+// status is ignored.
 func refusalBeforeHandling(response *http.Response) (string, bool) {
 	original := response.Body
 	head, err := io.ReadAll(io.LimitReader(original, maxRefusalBody))
@@ -260,8 +271,9 @@ func refusalBeforeHandling(response *http.Response) (string, bool) {
 		return "", false
 	}
 	var payload struct {
-		Error   string `json:"error"`
-		Message string `json:"message"`
+		Error   string          `json:"error"`
+		Message string          `json:"message"`
+		Reason  json.RawMessage `json:"reason"`
 	}
 	if json.Unmarshal(head, &payload) != nil {
 		return "", false
@@ -271,7 +283,24 @@ func refusalBeforeHandling(response *http.Response) (string, bool) {
 			return message, true
 		}
 	}
-	return "", false
+	return "", markedNotApplied(response.Header, payload.Reason)
+}
+
+// markedNotApplied reports a login answer that carries exactly one
+// GoVault-Login-Not-Applied header set to "true" and, when the body has a
+// reason, the reason "login_not_applied". The header is that of the answer
+// itself: redirects are never followed and 1xx headers and trailers are not
+// part of it.
+func markedNotApplied(header http.Header, reason json.RawMessage) bool {
+	values := header.Values(loginNotAppliedHeader)
+	if len(values) != 1 || values[0] != "true" {
+		return false
+	}
+	if len(reason) == 0 {
+		return true
+	}
+	var text string
+	return json.Unmarshal(reason, &text) == nil && text == loginNotAppliedReason
 }
 
 // retryAfter parses Retry-After as seconds or an HTTP date. An invalid value

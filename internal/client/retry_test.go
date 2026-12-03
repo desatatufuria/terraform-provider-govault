@@ -610,3 +610,186 @@ func TestAttemptsStopAtTheRetryBudget(t *testing.T) {
 		}
 	}
 }
+
+const loginOutageBody = `{"error":"authentication temporarily unavailable","code":"service_unavailable"}`
+
+// markedAnswer answers with the given status, header values of
+// GoVault-Login-Not-Applied and body, with Retry-After 1 like GoVault.
+func markedAnswer(status int, markers []string, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		for _, marker := range markers {
+			w.Header().Add("GoVault-Login-Not-Applied", marker)
+		}
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}
+}
+
+// A login 503 that carries the GoVault-Login-Not-Applied marker is proven to
+// have changed nothing (no secret_id use spent), so the very same login is sent
+// again; anything less than the full marker on a 503 stays an unknown outcome.
+func TestLoginRetriesAnAnswerMarkedNotApplied(t *testing.T) {
+	t.Parallel()
+	marked := markedAnswer(http.StatusServiceUnavailable, []string{"true"},
+		`{"error":"authentication temporarily unavailable","code":"service_unavailable","reason":"login_not_applied"}`)
+
+	t.Run("approle: marked 503 retried then 200", func(t *testing.T) {
+		t.Parallel()
+		var bodies []string
+		var mu sync.Mutex
+		record := func(next http.HandlerFunc) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				mu.Lock()
+				bodies = append(bodies, string(body))
+				mu.Unlock()
+				next(w, r)
+			}
+		}
+		handler, requests := failThenServe(2, record(marked), record(appRoleAnswer))
+		server := httptest.NewTLSServer(handler)
+		defer server.Close()
+		client := newTestProtocolClient(t, server, time.Second)
+		clock := installFakeRetry(client, time.Minute)
+		session, err := client.LoginAppRole(context.Background(), "", "role-canary", "secret-canary")
+		if err != nil || session.Token != "session" || requests.Load() != 3 {
+			t.Fatalf("error = %v, requests = %d", err, requests.Load())
+		}
+		if waits := clock.recorded(); len(waits) != 2 || waits[0] != time.Second || waits[1] != time.Second {
+			t.Fatalf("waits = %v, want Retry-After (1 s) twice", waits)
+		}
+		if len(bodies) != 3 || bodies[0] != bodies[2] || !strings.Contains(bodies[2], "secret-canary") {
+			t.Fatal("the retried login did not resend the same body")
+		}
+	})
+
+	t.Run("approle: header alone is enough", func(t *testing.T) {
+		t.Parallel()
+		handler, requests := failThenServe(1, markedAnswer(http.StatusServiceUnavailable, []string{"true"}, loginOutageBody), appRoleAnswer)
+		server := httptest.NewTLSServer(handler)
+		defer server.Close()
+		client := newTestProtocolClient(t, server, time.Second)
+		installFakeRetry(client, time.Minute)
+		if _, err := client.LoginAppRole(context.Background(), "team-a", "role-canary", "secret-canary"); err != nil || requests.Load() != 2 {
+			t.Fatalf("error = %v, requests = %d", err, requests.Load())
+		}
+	})
+
+	t.Run("workload: marked 503 retried then 200", func(t *testing.T) {
+		t.Parallel()
+		success := func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"token":"session","access_token":"session","namespace":"team-a","expires_at":4102444800}`))
+		}
+		handler, requests := failThenServe(1, markedAnswer(http.StatusServiceUnavailable, []string{"true"}, `{"code":"service_unavailable"}`), success)
+		server := httptest.NewTLSServer(handler)
+		defer server.Close()
+		client := newTestProtocolClient(t, server, time.Second)
+		installFakeRetry(client, time.Minute)
+		if _, err := client.LoginWorkload(context.Background(), "role-a", "assertion-canary"); err != nil || requests.Load() != 2 {
+			t.Fatalf("error = %v, requests = %d", err, requests.Load())
+		}
+	})
+
+	notRetried := map[string]http.HandlerFunc{
+		"unmarked 503":                     markedAnswer(http.StatusServiceUnavailable, nil, loginOutageBody),
+		"marker on 401":                    markedAnswer(http.StatusUnauthorized, []string{"true"}, `{"error":"invalid credentials","code":"unauthorized","reason":"login_not_applied"}`),
+		"marker on 500":                    markedAnswer(http.StatusInternalServerError, []string{"true"}, `{"error":"internal","reason":"login_not_applied"}`),
+		"marker on 502":                    markedAnswer(http.StatusBadGateway, []string{"true"}, `{"reason":"login_not_applied"}`),
+		"body field without the header":    markedAnswer(http.StatusServiceUnavailable, nil, `{"error":"authentication temporarily unavailable","code":"service_unavailable","reason":"login_not_applied"}`),
+		"header with a mismatched reason":  markedAnswer(http.StatusServiceUnavailable, []string{"true"}, `{"error":"authentication temporarily unavailable","code":"service_unavailable","reason":"something_else"}`),
+		"header with a non-string reason":  markedAnswer(http.StatusServiceUnavailable, []string{"true"}, `{"error":"authentication temporarily unavailable","reason":true}`),
+		"header with a null reason":        markedAnswer(http.StatusServiceUnavailable, []string{"true"}, `{"error":"authentication temporarily unavailable","reason":null}`),
+		"header with an unreadable body":   markedAnswer(http.StatusServiceUnavailable, []string{"true"}, `not json`),
+		"header with an empty body":        markedAnswer(http.StatusServiceUnavailable, []string{"true"}, ``),
+		"header value false":               markedAnswer(http.StatusServiceUnavailable, []string{"false"}, loginOutageBody),
+		"header value not exactly true":    markedAnswer(http.StatusServiceUnavailable, []string{"true, true"}, loginOutageBody),
+		"header repeated":                  markedAnswer(http.StatusServiceUnavailable, []string{"true", "true"}, loginOutageBody),
+		"marker only on a redirect answer": redirectToMarked(),
+	}
+	for name, failure := range notRetried {
+		t.Run("not retried: "+name, func(t *testing.T) {
+			t.Parallel()
+			handler, requests := failThenServe(1, failure, appRoleAnswer)
+			server := httptest.NewTLSServer(handler)
+			defer server.Close()
+			client := newTestProtocolClient(t, server, time.Second)
+			clock := installFakeRetry(client, time.Minute)
+			_, err := client.LoginAppRole(context.Background(), "", "role-canary", "secret-canary")
+			if err == nil || requests.Load() != 1 || len(clock.recorded()) != 0 {
+				t.Fatalf("error = %v, requests = %d", err, requests.Load())
+			}
+			assertAppRoleRedacted(t, err)
+		})
+	}
+
+	t.Run("workload: unmarked 503 not retried", func(t *testing.T) {
+		t.Parallel()
+		handler, requests := failThenServe(1, markedAnswer(http.StatusServiceUnavailable, nil, `{"code":"service_unavailable"}`), appRoleAnswer)
+		server := httptest.NewTLSServer(handler)
+		defer server.Close()
+		client := newTestProtocolClient(t, server, time.Second)
+		installFakeRetry(client, time.Minute)
+		if _, err := client.LoginWorkload(context.Background(), "role-a", "assertion-canary"); err == nil || requests.Load() != 1 {
+			t.Fatalf("error = %v, requests = %d", err, requests.Load())
+		}
+	})
+
+	budgets := map[string]struct {
+		budget    time.Duration
+		wantWaits int
+	}{
+		// Waits of max(backoff, Retry-After 1 s): 1, 1, 2, 4 = 8 s; the next 8 s wait would end past 10 s.
+		"stops at the budget":  {10 * time.Second, 4},
+		"zero budget disables": {0, 0},
+	}
+	for name, test := range budgets {
+		t.Run("budget: "+name, func(t *testing.T) {
+			t.Parallel()
+			handler, requests := failThenServe(1000, marked, appRoleAnswer)
+			server := httptest.NewTLSServer(handler)
+			defer server.Close()
+			client := newTestProtocolClient(t, server, time.Second)
+			clock := installFakeRetry(client, test.budget)
+			_, err := client.LoginAppRole(context.Background(), "", "role-canary", "secret-canary")
+			waits := clock.recorded()
+			var total time.Duration
+			for _, wait := range waits {
+				total += wait
+			}
+			if err == nil || len(waits) != test.wantWaits || int(requests.Load()) != test.wantWaits+1 || total > test.budget {
+				t.Fatalf("error = %v, waits = %v, requests = %d", err, waits, requests.Load())
+			}
+			assertAppRoleRedacted(t, err)
+		})
+	}
+
+	t.Run("cancellation stops the wait", func(t *testing.T) {
+		t.Parallel()
+		handler, requests := failThenServe(1000, marked, appRoleAnswer)
+		server := httptest.NewTLSServer(handler)
+		defer server.Close()
+		client := newTestProtocolClient(t, server, time.Second)
+		installFakeRetry(client, time.Minute)
+		ctx, cancel := context.WithCancel(context.Background())
+		base := client.retry.sleep
+		client.retry.sleep = func(ctx context.Context, wait time.Duration) error {
+			cancel()
+			return base(ctx, wait)
+		}
+		if _, err := client.LoginAppRole(ctx, "", "role-canary", "secret-canary"); !errors.Is(err, context.Canceled) || requests.Load() != 1 {
+			t.Fatalf("error = %v, requests = %d", err, requests.Load())
+		}
+	})
+}
+
+// redirectToMarked answers with a redirect that itself carries the marker; the
+// client never follows redirects, and the marker of a non-503 is ignored.
+func redirectToMarked() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("GoVault-Login-Not-Applied", "true")
+		w.Header().Set("Location", "/elsewhere")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+		_, _ = w.Write([]byte(`{"reason":"login_not_applied"}`))
+	}
+}

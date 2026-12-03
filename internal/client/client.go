@@ -171,7 +171,8 @@ func newProtocolClient(config Config) (*Client, error) {
 
 // LoginWorkload exchanges one external assertion for one GoVault session.
 // It never follows redirects, and sends the login again only when it provably
-// never reached GoVault or GoVault refused it before doing anything.
+// never reached GoVault, GoVault refused it before doing anything, or GoVault
+// marked its 503 GoVault-Login-Not-Applied.
 func (c *Client) LoginWorkload(ctx context.Context, roleRef, assertion string) (WorkloadSession, error) {
 	if strings.Trim(roleRef, " \t\n\r\v\f") == "" || len(roleRef) > 128 ||
 		strings.Trim(assertion, " \t\n\r\v\f") == "" || len(assertion) > maxWorkloadAssertionBytes || !utf8.ValidString(assertion) {
@@ -215,8 +216,8 @@ func (c *Client) LoginWorkload(ctx context.Context, roleRef, assertion string) (
 
 // LoginAppRole exchanges one RoleID and SecretID for one GoVault session.
 // It never follows redirects, and sends the login again only when it provably
-// never reached GoVault or GoVault refused it before doing anything: a login
-// may spend a SecretID use.
+// never reached GoVault, GoVault refused it before doing anything, or GoVault
+// marked its 503 GoVault-Login-Not-Applied: a login may spend a SecretID use.
 func (c *Client) LoginAppRole(ctx context.Context, namespace, roleID, secretID string) (AppRoleSession, error) {
 	if strings.TrimSpace(roleID) == "" || strings.TrimSpace(secretID) == "" ||
 		(namespace != "" && strings.TrimSpace(namespace) == "") {

@@ -48,8 +48,8 @@ The AppRole is the durable machine identity. Each provider configuration
 performs one login and keeps the returned short-lived token only in
 memory. The provider does **not** retry an ambiguous AppRole login: a
 limited-use SecretID may already have been consumed. It sends the login again
-only when the request provably never reached GoVault or GoVault refused it
-before doing anything (see [Retries during a failover](#retries-during-a-failover)).
+only when the request provably never reached GoVault, GoVault refused it
+before doing anything, or GoVault marked the 503 as not applied (see [Retries during a failover](#retries-during-a-failover)).
 After any other failure, start a new Terraform operation with a still-valid
 SecretID, or issue a replacement, instead of expecting an automatic replay.
 
@@ -161,15 +161,24 @@ may spend retrying: 60 by default, at most 3600, and `0` disables retries.
 | Operation | Retried on |
 | --- | --- |
 | Reads: `/auth/whoami`, secrets, values, parameters and parameter lists (`GET`) | refused or reset connections, timeouts, HTTP 429, 502, 503 and 504 |
-| AppRole and workload login (`POST`, issues a session) | refused connection (nothing was sent), HTTP 429, and HTTP 503 from a sealed vault, a standby instance or unavailable persistence, which GoVault answers before doing anything |
+| AppRole and workload login (`POST`, issues a session) | refused connection (nothing was sent), HTTP 429, HTTP 503 from a sealed vault, a standby instance or unavailable persistence, which GoVault answers before doing anything, and HTTP 503 marked `GoVault-Login-Not-Applied: true` |
 
-A login is never retried after a reset, a timeout, HTTP 502 or 504, or any
-other 503: the request may have reached GoVault and spent a SecretID use or an
-assertion. In particular, while the old active instance loses its lock or its
-database, it answers logins with 503 "authentication temporarily unavailable"
-and `Retry-After: 1`. The provider deliberately does not retry that answer,
-because the SecretID use may already be spent, so a login in that window
-fails: run the Terraform operation again (with a SecretID that still has uses).
+GoVault marks a login 503 with the header `GoVault-Login-Not-Applied: true`
+(and the body field `"reason": "login_not_applied"`) only when it proves the
+login changed nothing: no SecretID use was spent and no token was issued. This
+is what the old active instance answers while it loses its lock or its database
+before the use was recorded. The provider sends the same login again after
+`Retry-After`, within `retry_timeout_seconds`. It trusts the marker only on a
+503 with exactly one header set to `true`; a `reason` in the body that says
+anything else voids it, and the marker is ignored on any other status.
+
+A login is never retried after a reset, a timeout, HTTP 502 or 504, or a 503
+without the marker: the request may have reached GoVault and spent a SecretID
+use or an assertion (for example 503 "authentication temporarily unavailable"
+when the database stopped after the use was recorded). Such a login fails: run
+the Terraform operation again (with a SecretID that still has uses). The marker
+needs a GoVault server that sends it; with an older server every login 503
+"authentication temporarily unavailable" is unmarked and fails, as before.
 
 Every attempt, the first included, is cut at the time left in the budget, so a
 peer that never completes the TLS handshake or never answers cannot make one
