@@ -56,9 +56,9 @@ var acceptanceDiagnosticSignals = []string{
 }
 
 func TestTerraformEphemeralAcceptance(t *testing.T) {
-	binaries := map[string]string{"1.10": os.Getenv("TF_ACC_TERRAFORM_1_10"), "1.11": os.Getenv("TF_ACC_TERRAFORM_1_11")}
-	if binaries["1.10"] == "" && binaries["1.11"] == "" {
-		t.Skip("pinned Terraform binaries unavailable; set TF_ACC_TERRAFORM_1_10 and TF_ACC_TERRAFORM_1_11")
+	binaries := map[string]string{"1.10": os.Getenv("TF_ACC_TERRAFORM_1_10"), "1.11": os.Getenv("TF_ACC_TERRAFORM_1_11"), "1.17": os.Getenv("TF_ACC_TERRAFORM_1_17")}
+	if binaries["1.10"] == "" && binaries["1.11"] == "" && binaries["1.17"] == "" {
+		t.Skip("pinned Terraform binaries unavailable; set TF_ACC_TERRAFORM_1_10, TF_ACC_TERRAFORM_1_11 or TF_ACC_TERRAFORM_1_17")
 	}
 	providerDir := t.TempDir()
 	providerBinary := filepath.Join(providerDir, "terraform-provider-govault_v0.0.0")

@@ -5,7 +5,7 @@ This repository contains the standalone Terraform provider for GoVault. It suppo
 ## Requirements
 
 - Terraform 1.10 or newer
-- Go 1.25.8 or newer for provider development
+- Go 1.27.5 or newer for provider development
 
 The provider serves Terraform plugin protocol 6 at `registry.terraform.io/desatatufuria/govault`. The Terraform 1.10 product floor is intentionally stricter than protocol compatibility because GoVault secret reads use Terraform ephemeral resources.
 
@@ -273,7 +273,7 @@ Every open issues a new certificate. The sign call is sent again only when GoVau
 
 `govault_pki_bundle` is a data source for public data only: the CA certificates of a namespace (or of one intermediate with `issuer`), read from the unauthenticated `/pki/public/...` routes. It needs no policy and receives no credentials.
 
-Terraform acceptance uses explicitly supplied local binaries only: set `TF_ACC_TERRAFORM_1_10` and `TF_ACC_TERRAFORM_1_11`. Tests skip missing binaries and never download Terraform.
+Terraform acceptance uses explicitly supplied local binaries only: set `TF_ACC_TERRAFORM_1_10`, `TF_ACC_TERRAFORM_1_11` and `TF_ACC_TERRAFORM_1_17` (CI uses 1.10.5, 1.11.4 and 1.17.3). Tests skip missing binaries and never download Terraform.
 
 ## Development
 
