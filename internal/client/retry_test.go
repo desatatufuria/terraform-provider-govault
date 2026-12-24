@@ -209,13 +209,20 @@ func TestEveryReadOperationRetries(t *testing.T) {
 		"value":          func(c *Client) error { _, err := c.ReadValue(context.Background(), "app/key"); return err },
 		"parameter":      func(c *Client) error { _, err := c.ReadParameter(context.Background(), "app/key", 0); return err },
 		"parameter list": func(c *Client) error { _, err := c.ListParameters(context.Background(), ""); return err },
+		"pki bundle":     func(c *Client) error { _, err := c.PublicCABundle(context.Background(), ""); return err },
+		"pki issuer": func(c *Client) error {
+			_, err := c.PublicIssuerCertificate(context.Background(), "", "ca-1")
+			return err
+		},
 	}
 	answers := map[string]string{
-		"/auth/whoami":                    `{"namespace":"team-a"}`,
-		"/ns/team-a/secrets/item":         `{"value":"v","version":1}`,
-		"/ns/team-a/values/item":          `{"name":"app/key","kind":"secret","value":"v","version":1}`,
-		"/ns/team-a/parameters/item":      `{"name":"app/key","value":"v","version":1}`,
-		"/ns/team-a/parameters/summaries": `{"parameters":[{"name":"app/key","value":"v","version":1}],"total":1}`,
+		"/auth/whoami":                     `{"namespace":"team-a"}`,
+		"/ns/team-a/secrets/item":          `{"value":"v","version":1}`,
+		"/ns/team-a/values/item":           `{"name":"app/key","kind":"secret","value":"v","version":1}`,
+		"/ns/team-a/parameters/item":       `{"name":"app/key","value":"v","version":1}`,
+		"/pki/public/team-a/ca-bundle.pem": testCertPEM,
+		"/pki/public/team-a/ca-1/ca.der":   "der",
+		"/ns/team-a/parameters/summaries":  `{"parameters":[{"name":"app/key","value":"v","version":1}],"total":1}`,
 	}
 	for name, operation := range operations {
 		t.Run(name, func(t *testing.T) {

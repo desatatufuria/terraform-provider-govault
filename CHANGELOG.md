@@ -4,6 +4,13 @@
 
 ### Added
 
+- `govault_pki_certificate` ephemeral resource: issues a certificate from a
+  GoVault PKI role with a private key generated inside the provider process.
+  Only a certificate request reaches GoVault, and neither the key nor the
+  certificate is stored in the plan or the state. A sign request is retried only
+  when it never reached GoVault or GoVault refused it before doing anything.
+- `govault_pki_bundle` data source: the public CA certificates of a namespace, or
+  of one issuer. It needs no policy and sends no credentials.
 - Retries during a GoVault failover: reads retry connection failures, timeouts
   and HTTP 429, 502, 503 and 504 with exponential backoff and jitter, honouring
   `Retry-After`; AppRole and workload logins retry only when the request never

@@ -32,17 +32,17 @@ func TestProtocol6ProviderSchema(t *testing.T) {
 	if len(response.ResourceSchemas) != 0 {
 		t.Fatal("provider must not register managed resources")
 	}
-	if len(response.DataSourceSchemas) != 2 || response.DataSourceSchemas["govault_parameter"] == nil || response.DataSourceSchemas["govault_parameters"] == nil {
+	if len(response.DataSourceSchemas) != 3 || response.DataSourceSchemas["govault_parameter"] == nil || response.DataSourceSchemas["govault_parameters"] == nil || response.DataSourceSchemas["govault_pki_bundle"] == nil {
 		t.Fatalf("unexpected data source schemas: %#v", response.DataSourceSchemas)
 	}
 	for name, source := range response.DataSourceSchemas {
 		for _, attribute := range source.Block.Attributes {
 			if attribute.Sensitive {
-				t.Errorf("%s.%s: parameters are non-secret by design", name, attribute.Name)
+				t.Errorf("%s.%s: data sources hold non-secret data by design", name, attribute.Name)
 			}
 		}
 	}
-	if len(response.EphemeralResourceSchemas) != 2 || response.EphemeralResourceSchemas["govault_secret"] == nil || response.EphemeralResourceSchemas["govault_value"] == nil {
+	if len(response.EphemeralResourceSchemas) != 3 || response.EphemeralResourceSchemas["govault_secret"] == nil || response.EphemeralResourceSchemas["govault_value"] == nil || response.EphemeralResourceSchemas["govault_pki_certificate"] == nil {
 		t.Fatalf("unexpected ephemeral schemas: %#v", response.EphemeralResourceSchemas)
 	}
 }
@@ -107,6 +107,29 @@ func TestRepositoryDocumentsEnvironmentOnlyAppRole(t *testing.T) {
 			if strings.Contains(strings.ToLower(content), strings.ToLower(forbidden)) {
 				t.Errorf("%s implies AppRole credentials belong in HCL: %q", file, forbidden)
 			}
+		}
+	}
+}
+
+func TestRepositoryDocumentsPKIKeyHandling(t *testing.T) {
+	t.Parallel()
+
+	for _, file := range []string{
+		"README.md", "docs/ephemeral-resources/pki_certificate.md", "docs/data-sources/pki_bundle.md",
+		"examples/ephemeral-resources/govault_pki_certificate/ephemeral-resource.tf", "examples/data-sources/govault_pki_bundle/data-source.tf",
+	} {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		if strings.Contains(string(data), "BEGIN") {
+			t.Errorf("%s must not contain PEM material", file)
+		}
+	}
+	for _, file := range []string{"README.md", "examples/ephemeral-resources/govault_pki_certificate/ephemeral-resource.tf"} {
+		data, _ := os.ReadFile(file)
+		if !strings.Contains(string(data), "write-only") {
+			t.Errorf("%s must warn that the private key only goes to write-only destinations", file)
 		}
 	}
 }

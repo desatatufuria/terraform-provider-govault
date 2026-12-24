@@ -120,7 +120,7 @@ func (p *goVaultProvider) Schema(_ context.Context, _ provider.SchemaRequest, re
 			"retry_timeout_seconds": schema.Int64Attribute{
 				Description: "Optional. Seconds one operation may spend retrying while GoVault fails over to a standby instance (default 60, at most 3600; 0 disables retries). " +
 					"Reads are retried on connection failures, timeouts and HTTP 429, 502, 503 and 504, honouring Retry-After. " +
-					"Logins issue a session, so they are retried only when the request never reached GoVault (the connection was refused) or GoVault refused it before doing anything (429, 503 from a sealed vault, a standby instance or unavailable persistence, or a 503 carrying the header GoVault-Login-Not-Applied: true, which GoVault sends only when it proves the login spent no SecretID use and issued no token). A sealed vault is retried for 5 seconds at most. Any other login 503, such as \"authentication temporarily unavailable\" without that header, is not retried because the SecretID use may already be spent: that login fails, as it does with a GoVault server that does not send the header. Every attempt is cut at the time left in the budget.",
+					"PKI certificate requests issue a certificate and logins issue a session, so they are retried only when the request never reached GoVault (the connection was refused) or GoVault refused it before doing anything (429, 503 from a sealed vault, a standby instance or unavailable persistence, or, for a login, a 503 carrying the header GoVault-Login-Not-Applied: true, which GoVault sends only when it proves the login spent no SecretID use and issued no token). A sealed vault is retried for 5 seconds at most. Any other login 503, such as \"authentication temporarily unavailable\" without that header, is not retried because the SecretID use may already be spent: that login fails, as it does with a GoVault server that does not send the header. Every attempt is cut at the time left in the budget.",
 				Optional: true,
 				Validators: []validator.Int64{
 					int64validator.Between(0, maxRetryTimeoutSeconds),
@@ -170,7 +170,8 @@ func (p *goVaultProvider) Configure(ctx context.Context, req provider.ConfigureR
 	}
 
 	resp.EphemeralResourceData = configuredClient
-	resp.DataSourceData = configuredClient
+	// Data sources land in state, so they only get the parameter and public PKI readers.
+	resp.DataSourceData = dataSourceClient{parameterReader: configuredClient, bundleReader: configuredClient}
 }
 
 func (p *goVaultProvider) configureClient(ctx context.Context, config providerModel, lookupEnv func(string) (string, bool), diagnostics *diag.Diagnostics) govaultAPI {
@@ -289,7 +290,7 @@ func (p *goVaultProvider) configureClient(ctx context.Context, config providerMo
 }
 
 func (p *goVaultProvider) DataSources(context.Context) []func() datasource.DataSource {
-	return []func() datasource.DataSource{newParameterDataSource, newParametersDataSource}
+	return []func() datasource.DataSource{newParameterDataSource, newParametersDataSource, newPKIBundleDataSource}
 }
 
 func (p *goVaultProvider) Resources(context.Context) []func() resource.Resource {
@@ -297,7 +298,7 @@ func (p *goVaultProvider) Resources(context.Context) []func() resource.Resource 
 }
 
 func (p *goVaultProvider) EphemeralResources(context.Context) []func() ephemeral.EphemeralResource {
-	return []func() ephemeral.EphemeralResource{newSecretEphemeralResource, newValueEphemeralResource}
+	return []func() ephemeral.EphemeralResource{newSecretEphemeralResource, newValueEphemeralResource, newPKICertificateEphemeralResource}
 }
 
 func validateKnownConfiguration(config providerModel) diag.Diagnostics {
@@ -323,4 +324,12 @@ func validateKnownConfiguration(config providerModel) diag.Diagnostics {
 		}
 	}
 	return diagnostics
+}
+
+// dataSourceClient narrows the configured client to what a data source may read:
+// non-secret parameters and the unauthenticated public PKI certificates. A data
+// source lands in state, so it can never reach secrets or sign certificates.
+type dataSourceClient struct {
+	parameterReader
+	bundleReader
 }

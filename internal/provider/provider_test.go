@@ -288,8 +288,8 @@ func TestConfigureAuthenticatesUsingOnlySelectedEnvironment(t *testing.T) {
 			if !ok || configuredClient.Namespace() != "team-a" {
 				t.Fatalf("unexpected ephemeral provider data: %#v", response.EphemeralResourceData)
 			}
-			if response.DataSourceData != response.EphemeralResourceData || response.ResourceData != nil {
-				t.Fatal("data sources share the configured client; there is no managed resource data")
+			if response.ResourceData != nil || !onlyStateSafeDataSourceData(response.DataSourceData) {
+				t.Fatal("data sources get only the parameter and public bundle readers; there is no managed resource data")
 			}
 		})
 	}
@@ -444,8 +444,8 @@ func TestConfigureAppRoleLoginThenReadsSecret(t *testing.T) {
 			if got := strings.Join(paths, ","); got != test.loginPath+",/ns/"+test.sessionNS+"/secrets/item" {
 				t.Fatalf("paths = %s", got)
 			}
-			if response.DataSourceData != response.EphemeralResourceData || response.ResourceData != nil {
-				t.Fatal("data sources share the configured client; there is no managed resource data")
+			if response.ResourceData != nil || !onlyStateSafeDataSourceData(response.DataSourceData) {
+				t.Fatal("data sources get only the parameter and public bundle readers; there is no managed resource data")
 			}
 		})
 	}
@@ -644,4 +644,15 @@ func writeServerCA(t *testing.T, server *httptest.Server) string {
 		t.Fatalf("write CA: %v", err)
 	}
 	return path
+}
+
+// onlyStateSafeDataSourceData reports whether data holds the parameter and public
+// bundle readers and nothing that could read secrets or sign certificates.
+func onlyStateSafeDataSourceData(data any) bool {
+	_, bundles := data.(bundleReader)
+	_, parameters := data.(parameterReader)
+	_, values := data.(valueReader)
+	_, secrets := data.(secretReader)
+	_, signer := data.(certificateSigner)
+	return bundles && parameters && !secrets && !values && !signer
 }

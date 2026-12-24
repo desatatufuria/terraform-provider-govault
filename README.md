@@ -1,6 +1,6 @@
 # Terraform Provider for GoVault
 
-This repository contains the standalone Terraform provider for GoVault. It supports AppRole, product-neutral workload authentication, explicit token bootstrap, verified TLS configuration, ephemeral secret reads, an ephemeral read by name of a secret or a parameter, and read-only data sources for non-secret parameters.
+This repository contains the standalone Terraform provider for GoVault. It supports AppRole, product-neutral workload authentication, explicit token bootstrap, verified TLS configuration, ephemeral secret reads, an ephemeral read by name of a secret or a parameter, ephemeral PKI certificates with a locally generated key, and read-only data sources for non-secret parameters and public CA bundles.
 
 ## Requirements
 
@@ -160,8 +160,9 @@ may spend retrying: 60 by default, at most 3600, and `0` disables retries.
 
 | Operation | Retried on |
 | --- | --- |
-| Reads: `/auth/whoami`, secrets, values, parameters and parameter lists (`GET`) | refused or reset connections, timeouts, HTTP 429, 502, 503 and 504 |
+| Reads: `/auth/whoami`, secrets, values, parameters, parameter lists and public CA bundles (`GET`) | refused or reset connections, timeouts, HTTP 429, 502, 503 and 504 |
 | AppRole and workload login (`POST`, issues a session) | refused connection (nothing was sent), HTTP 429, HTTP 503 from a sealed vault, a standby instance or unavailable persistence, which GoVault answers before doing anything, and HTTP 503 marked `GoVault-Login-Not-Applied: true` |
+| PKI certificate request (`POST`, issues a certificate) | refused connection, HTTP 429, and HTTP 503 from a sealed vault, a standby instance or unavailable persistence |
 
 GoVault marks a login 503 with the header `GoVault-Login-Not-Applied: true`
 (and the body field `"reason": "login_not_applied"`) only when it proves the
@@ -247,6 +248,30 @@ Managing parameters from Terraform is not offered: there is no
 session; there is no namespace argument. A missing parameter, a denied read, a
 sealed vault and a rate limit each fail with a distinct diagnostic that never
 includes a token or a response body.
+
+## PKI certificates
+
+```hcl
+ephemeral "govault_pki_certificate" "api" {
+  namespace   = "team-a"
+  role        = "web"
+  common_name = "api.example.test"
+  alt_names   = ["api.example.test"]
+  ttl         = "24h"
+}
+
+data "govault_pki_bundle" "team_a" {
+  namespace = "team-a"
+}
+```
+
+`govault_pki_certificate` generates the private key inside the provider process (`key_type`: `ecdsa-p256` default, `ecdsa-p384`, `rsa-2048`, `rsa-4096`), builds a certificate request and sends only that request to `POST /ns/{namespace}/pki/sign/{role}`. GoVault never sees the key, and the provider refuses a certificate that does not match the generated key. Set `self = true` for a self-issue profile role (no names are sent; combining it with any name is a plan-time error). When GoVault refuses a request with 400, 409 or 422, the error shows its fixed refusal message after sanitising (control characters removed, 200 bytes at most, dropped if it looks like PEM).
+
+Every open issues a new certificate. The sign call is sent again only when GoVault provably did not process it (see [Retries during a failover](#retries-during-a-failover)); after a reset, a timeout or any other error it is not repeated, and the failed call may still have issued a certificate (find it in the certificate list of the namespace and revoke it if needed). There is no renewal: ephemeral results cannot change after they are opened, so re-run Terraform to get a new certificate.
+
+**The private key is sensitive and must only be passed to write-only or ephemeral-capable destinations** (a write-only attribute such as `data_wo` of a Kubernetes secret, or another ephemeral consumer). Any ordinary resource attribute would store it in Terraform state. See `examples/ephemeral-resources/govault_pki_certificate`.
+
+`govault_pki_bundle` is a data source for public data only: the CA certificates of a namespace (or of one intermediate with `issuer`), read from the unauthenticated `/pki/public/...` routes. It needs no policy and receives no credentials.
 
 Terraform acceptance uses explicitly supplied local binaries only: set `TF_ACC_TERRAFORM_1_10` and `TF_ACC_TERRAFORM_1_11`. Tests skip missing binaries and never download Terraform.
 

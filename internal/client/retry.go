@@ -45,7 +45,8 @@ const (
 	// transient failure is retried.
 	retryRead retryClass = iota
 	// retryRefusedOnly is for requests that create something (a login issues
-	// a token and may spend a SecretID use). One is sent again only when it
+	// a token and may spend a SecretID use, a PKI sign call issues a
+	// certificate). One is sent again only when it
 	// provably never reached the server (a failed dial) or the server says it
 	// refused it before doing anything (429, a 503 from the seal guard, the
 	// persistence gate or a standby instance, or a 503 marked
