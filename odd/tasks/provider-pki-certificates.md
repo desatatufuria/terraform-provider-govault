@@ -2,7 +2,7 @@
 
 ## Status
 
-- Feature: implementation complete, not pushed
+- Feature: merged into local `main`, not pushed
 - Branch: `feat/pki-certificates`, from `origin/main` `5ab783f` (AppRole merged)
 - Delivery strategy: `single-pr` (push, PR and merge are the owner's decision)
 - Forecast and actual: about 2,000 authored lines in four work units, almost
@@ -144,15 +144,23 @@ or state, and read the public CA bundle of a namespace.
   type. `go build`, `go vet`, `gofmt -l`, `go test ./... -count=1` passed;
   `TestTerraformEphemeralAcceptance` still skipped.
 
+- Merge into `main` (2026-12-24): `go vet`, `go test ./...`, `go test -race ./...`
+  and `TestTerraformEphemeralAcceptance` passed with Terraform 1.10.5 and 1.11.4
+  (checksum-verified downloads).
+- End to end against a real throwaway GoVault (`origin/develop` `2ba092e55`,
+  SQLite, TLS) with both Terraform versions, AppRole and token authentication,
+  and `ecdsa-p256`, `ecdsa-p384` and `rsa-2048` keys: every certificate chained
+  to `govault_pki_bundle` and matched its key; no key was found in the plan, the
+  plan JSON, the state, the output, the TRACE log, or the server database and
+  log. A refused name showed the server message. A login while the server was
+  down and a sign during a mid-run outage were both retried, without a duplicate
+  certificate.
+
 ## Unverified
 
-- Real GoVault and real Terraform runs; the Kubernetes `data_wo` example was
-  not applied and depends on the kubernetes provider version in use.
-- The acceptance case now consumes the ephemeral certificate (see PKC-006) and
-  asserts sign counts, but it has still never run: no Terraform binaries here
-  and none were downloaded (not authorised). Whether Terraform evaluates the
-  consumer exactly once per plan and once per apply is therefore unproved.
-- Not scanned: TF_LOG output of the PKI acceptance case (no TRACE log there).
+- The Kubernetes `data_wo` example was not applied.
+- Against a real server: workload authentication, `self` roles, `rsa-4096`, and
+  the 429, sealed and standby refusals (covered with fake servers only).
 
 ## Follow-ups
 
