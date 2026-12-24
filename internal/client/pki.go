@@ -257,11 +257,17 @@ func refusalMessage(body io.Reader) string {
 // onlyCertificates reports whether data is one or more CERTIFICATE PEM blocks
 // and nothing else.
 func onlyCertificates(data []byte) bool {
-	count := 0
+	// pem.Decode skips whatever it cannot parse, so every BEGIN line must
+	// belong to a decoded certificate and nothing may precede one.
+	count, markers := 0, bytes.Count(data, []byte("-----BEGIN"))
 	for {
+		data = bytes.TrimSpace(data)
+		if len(data) > 0 && !bytes.HasPrefix(data, []byte("-----BEGIN CERTIFICATE-----")) {
+			return false
+		}
 		block, rest := pem.Decode(data)
 		if block == nil {
-			return count > 0 && len(bytes.TrimSpace(data)) == 0
+			return count > 0 && count == markers && len(data) == 0
 		}
 		if block.Type != "CERTIFICATE" {
 			return false

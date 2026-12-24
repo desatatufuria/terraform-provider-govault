@@ -185,7 +185,7 @@ func (c *Client) LoginWorkload(ctx context.Context, roleRef, assertion string) (
 	if err != nil {
 		return WorkloadSession{}, ErrRequestFailed
 	}
-	response, err := c.do(ctx, retryRefusedOnly, jsonPost(ctx, c.baseURL+workloadLoginPath, body))
+	response, err := c.do(ctx, retryLogin, jsonPost(ctx, c.baseURL+workloadLoginPath, body))
 	if err != nil {
 		return WorkloadSession{}, err
 	}
@@ -243,7 +243,7 @@ func (c *Client) LoginAppRole(ctx context.Context, namespace, roleID, secretID s
 	if namespace != "" {
 		path = "/ns/" + url.PathEscape(namespace) + appRoleLoginPath
 	}
-	response, err := c.do(ctx, retryRefusedOnly, jsonPost(ctx, c.baseURL+path, requestBody))
+	response, err := c.do(ctx, retryLogin, jsonPost(ctx, c.baseURL+path, requestBody))
 	if err != nil {
 		return AppRoleSession{}, err
 	}

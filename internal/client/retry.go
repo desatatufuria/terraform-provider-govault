@@ -48,10 +48,12 @@ const (
 	// a token and may spend a SecretID use, a PKI sign call issues a
 	// certificate). One is sent again only when it
 	// provably never reached the server (a failed dial) or the server says it
-	// refused it before doing anything (429, a 503 from the seal guard, the
-	// persistence gate or a standby instance, or a 503 marked
-	// GoVault-Login-Not-Applied).
+	// refused it before doing anything (429, or a 503 from the seal guard, the
+	// persistence gate or a standby instance).
 	retryRefusedOnly
+	// retryLogin is retryRefusedOnly plus a 503 marked
+	// GoVault-Login-Not-Applied, which only logins carry.
+	retryLogin
 )
 
 const sealedMessage = "vault is sealed"
@@ -246,6 +248,10 @@ func (c *Client) retryableResponse(class retryClass, response *http.Response) (b
 		return true, c.retryAfter(response), false
 	case http.StatusServiceUnavailable:
 		message, refused := refusalBeforeHandling(response)
+		if refused && message == "" {
+			// Recognised by the login marker alone.
+			refused = class == retryLogin
+		}
 		if class == retryRead || refused {
 			return true, c.retryAfter(response), message == sealedMessage
 		}
