@@ -287,19 +287,30 @@ go build ./...
 ## Publishing a release
 
 Releases are built only from immutable SemVer tags by
-`.github/workflows/release.yml`. The first release candidate is
-`v0.1.0-rc.1`; consumers must pin it exactly until a stable version exists:
+`.github/workflows/release.yml`. The newest release candidate tag is
+`v0.1.0-rc.3`; consumers must pin a release candidate exactly until a stable
+version exists:
 
 ```hcl
 terraform {
   required_providers {
     govault = {
       source  = "desatatufuria/govault"
-      version = "= 0.1.0-rc.1"
+      version = "= 0.1.0-rc.3"
     }
   }
 }
 ```
+
+A tag is not a Registry publication. As of December 2026 the Terraform Registry
+is recorded as listing only `0.1.0-rc.1` and `0.1.0-rc.2`, so check it before
+pinning `rc.3`. What each candidate has:
+
+| Version | Provides |
+| --- | --- |
+| `0.1.0-rc.1` | `govault_secret` with token or workload authentication. No AppRole. |
+| `0.1.0-rc.2` | Adds AppRole (`approle_namespace`). |
+| `0.1.0-rc.3` | Adds `govault_value`, the parameter data sources, PKI certificates and bundles, and retries (`retry_timeout_seconds`). |
 
 ### Signing prerequisites
 
@@ -322,7 +333,7 @@ authorized operation and is not performed by this repository.
 ### Release procedure
 
 1. Verify that the intended commit is on `main` and CI has passed.
-2. Create one annotated immutable tag, for example `v0.1.0-rc.1`, at that exact
+2. Create one annotated immutable tag, for example `vX.Y.Z`, at that exact
    commit.
 3. Push only that tag after release publication has been authorized.
 4. Confirm that the GitHub release contains the expected assets below.
@@ -332,14 +343,14 @@ authorized operation and is not performed by this repository.
 Never move or reuse a published tag, and never replace assets on an existing
 release. Publish a new SemVer version for every correction.
 
-For version `0.1.0-rc.1`, the release must contain:
+For version `X.Y.Z`, the release must contain:
 
 - 11 platform ZIP archives named
-  `terraform-provider-govault_0.1.0-rc.1_<os>_<arch>.zip`;
-- `terraform-provider-govault_0.1.0-rc.1_SHA256SUMS`;
+  `terraform-provider-govault_X.Y.Z_<os>_<arch>.zip`;
+- `terraform-provider-govault_X.Y.Z_SHA256SUMS`;
 - detached signature
-  `terraform-provider-govault_0.1.0-rc.1_SHA256SUMS.sig`;
-- `terraform-provider-govault_0.1.0-rc.1_manifest.json` declaring protocol
+  `terraform-provider-govault_X.Y.Z_SHA256SUMS.sig`;
+- `terraform-provider-govault_X.Y.Z_manifest.json` declaring protocol
   version `6.0`.
 
 Each ZIP contains only the versioned provider executable. Verify the release
@@ -350,9 +361,9 @@ GNUPGHOME="$(mktemp -d)"
 export GNUPGHOME
 gpg --import terraform-provider-govault-release-public.asc
 gpg --verify \
-  terraform-provider-govault_0.1.0-rc.1_SHA256SUMS.sig \
-  terraform-provider-govault_0.1.0-rc.1_SHA256SUMS
-sha256sum --check terraform-provider-govault_0.1.0-rc.1_SHA256SUMS
+  terraform-provider-govault_X.Y.Z_SHA256SUMS.sig \
+  terraform-provider-govault_X.Y.Z_SHA256SUMS
+sha256sum --check terraform-provider-govault_X.Y.Z_SHA256SUMS
 rm -rf "${GNUPGHOME}"
 unset GNUPGHOME
 ```
