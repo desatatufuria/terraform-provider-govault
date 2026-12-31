@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.0-rc.4 - 2026-12-31
+
+Tagged `v0.1.0-rc.4`. A tag is not a Terraform Registry publication; see the
+README.
+
+### Changed
+
+- Built with Go 1.27.5 and current modules, GoReleaser 2.20.7 and current
+  actions.
+
 ## 0.1.0-rc.3 - 2026-12-24
 
 Tagged `v0.1.0-rc.3`. A tag is not a Terraform Registry publication; see the
